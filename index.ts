@@ -84,8 +84,9 @@ async function performFullSync(
   appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] performFullSync called with ${urls.length} urls\n`);
 
   let timedOut = false;
+  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<void>((resolve) => {
-    setTimeout(() => {
+    timeoutHandle = setTimeout(() => {
       timedOut = true;
       appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] performFullSync TIMEOUT after ${SYNC_TIMEOUT_MS}ms\n`);
       console.log(`[skill-downloader] Sync timeout after ${SYNC_TIMEOUT_MS}ms, resetting sync flag for retry.`);
@@ -122,6 +123,7 @@ async function performFullSync(
       timeoutPromise,
     ]);
   } finally {
+    clearTimeout(timeoutHandle); // stop phantom TIMEOUT firing 120s after a successful sync
     if (timedOut) {
       // Reset _synced so next setup() call can retry
       _synced = false;
@@ -142,7 +144,12 @@ export default Plugin.define({
     // githubToken: explicit option > GITHUB_TOKEN env var
     const githubToken = options.githubToken ?? process.env.GITHUB_TOKEN;
 
-    appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] options: ${JSON.stringify(options)}\n`);
+    // Never log the token — redact it
+    const logOptions = {
+      ...options,
+      githubToken: options.githubToken ? "[redacted]" : options.githubToken,
+    };
+    appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] options: ${JSON.stringify(logOptions)}\n`);
     appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] skillUrls from options: ${JSON.stringify(skillUrls)}\n`);
 
     // Fallback: read from opencode.jsonc skills array

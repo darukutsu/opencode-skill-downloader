@@ -6,11 +6,12 @@ import {
   extractDescription,
   getRateLimit,
 } from "./github.js";
+import { discoverSkillsViaTarball } from "./tarball.js";
 import { SkillStorage } from "./storage.js";
 import { getLogPath, getSkillsDir, join } from "./paths.js";
-import type { GitHubRepoInfo, SkillEntry, SkillDownloaderOptions } from "./types.js";
+import type { GitHubRepoInfo, SkillEntry, SkillDownloaderOptions, DiscoveredSkill } from "./types.js";
 import { appendFileSync } from "fs";
-import { mkdirSync, writeFileSync } from "fs";
+import { mkdirSync, writeFileSync, existsSync } from "fs";
 
 const SKILL_ROOT = getSkillsDir();
 const LOG_PATH = getLogPath();
@@ -44,13 +45,33 @@ export async function syncSkills(
   appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] syncSkills: ${repoSlug}, branch=${branch}\n`);
 
   try {
-  // Step 2: Discover skill directories
-  appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] syncSkills: ${repoSlug} calling discoverSkills\n`);
-  const skillPaths = await discoverSkills(owner, repo, branch, options.githubToken);
-  appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] syncSkills: ${repoSlug} discoverSkills returned ${skillPaths.length} paths\n`);
+  // Step 2: Discover skill directories.
+  // Prefer a single tarball download (GitHub archive endpoint — not rate limited,
+  // works without a token). Fall back to the Contents API only if that fails
+  // (private repo, bad branch, network error).
+  appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] syncSkills: ${repoSlug} calling discoverSkillsViaTarball\n`);
+  let tarballSkills: DiscoveredSkill[] | null = null;
+  try {
+    tarballSkills = await discoverSkillsViaTarball(owner, repo, branch, options.githubToken);
+  } catch {
+    tarballSkills = null;
+  }
+
+  let skillPaths: DiscoveredSkill[];
+  if (tarballSkills !== null) {
+    skillPaths = tarballSkills;
+  } else {
+    appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] syncSkills: ${repoSlug} tarball unavailable, falling back to API\n`);
+    console.log(`[skill-downloader] Tarball unavailable for ${repoSlug}, falling back to GitHub API (may be rate limited without a token)`);
+    appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] syncSkills: ${repoSlug} calling discoverSkills\n`);
+    skillPaths = await discoverSkills(owner, repo, branch, options.githubToken);
+  }
+  const viaApi = tarballSkills === null;
+  appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] syncSkills: ${repoSlug} discovery returned ${skillPaths.length} paths (viaApi=${viaApi})\n`);
   appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] syncSkills: ${repoSlug} IMMEDIATELY AFTER discoverSkills\n`);
 
-  // Log rate limit status
+  // Log rate limit status (API path only — tarball path makes zero API calls)
+  if (viaApi) {
   appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] syncSkills: ${repoSlug} step0: checking rate limit\n`);
   const rateLimit = await getRateLimit(options.githubToken);
   appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] syncSkills: ${repoSlug} step0: rateLimit=${rateLimit ? 'set' : 'null'}\n`);
@@ -68,6 +89,7 @@ export async function syncSkills(
     } else {
       appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] syncSkills: ${repoSlug} core is undefined, skipping rate limit log\n`);
     }
+  }
   }
 
   // Step 1: Get existing state
@@ -107,9 +129,14 @@ export async function syncSkills(
         skillMdPath = "skills.md";
       } else if (skillPath.path.endsWith("/SKILL.md")) {
         skillMdPath = skillPath.path;
-        const withoutPrefix = skillPath.path.replace(/^skills\/|\.agents\//, "");
-        const parts = withoutPrefix.split("/");
-        skillName = parts.slice(0, -1).join("/");
+        // Skill name = repo-relative path minus SKILL.md and any skills/ or
+        // .agents/ container segments. Identical to the old rule for top-level
+        // layouts (skills/engineering/ask-matt -> engineering/ask-matt), and
+        // keeps marketplace layouts unique per plugin
+        // (teaching/skills/create-learning-path -> teaching/create-learning-path).
+        const parts = skillPath.path.split("/").slice(0, -1);
+        const nameParts = parts.filter((p) => p !== "skills" && p !== ".agents");
+        skillName = nameParts.length > 0 ? nameParts.join("/") : parts.join("/");
       } else {
         skillName = skillPath.path.split("/").pop() || skillPath.path;
         skillMdPath = `${skillPath.path}/SKILL.md`;
@@ -117,17 +144,26 @@ export async function syncSkills(
 
       seenNames.add(skillName);
 
-      // Check if skill exists locally with matching sha
+      // Check if skill exists locally with matching sha AND the file is actually on disk.
+      // State can claim a skill is current while the file is missing (dir deleted,
+      // first run on a new machine, etc.) — in that case re-download (self-healing).
       const existing = existingSkills.get(skillName);
-      if (existing && existing.sha === skillPath.sha) {
+      const fileMissing = existing !== undefined && !existsSync(existing.path);
+      if (existing && existing.sha === skillPath.sha && !fileMissing) {
         // Already up to date, skip
         appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] syncSkills: ${repoSlug} skip ${skillName} (sha match)\n`);
         continue;
       }
+      if (fileMissing) {
+        appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] syncSkills: ${repoSlug} sha match but file missing, re-downloading ${skillName}\n`);
+      }
 
-      // Fetch content
-      appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] syncSkills: ${repoSlug} getRawFile ${skillName}\n`);
-      const content = await getRawFile(owner, repo, skillMdPath, branch, options.githubToken);
+      // Fetch content (tarball discovery already includes it — no extra request needed)
+      let content = skillPath.content;
+      if (!content) {
+        appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] syncSkills: ${repoSlug} getRawFile ${skillName}\n`);
+        content = await getRawFile(owner, repo, skillMdPath, branch, options.githubToken);
+      }
       appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] syncSkills: ${repoSlug} getRawFile ${skillName} contentLen=${content.length}\n`);
       if (!content) {
         console.log(`[skill-downloader] No SKILL.md in ${skillPath.path}, skipping`);
@@ -148,7 +184,7 @@ export async function syncSkills(
       };
 
       newSkills.set(skillName, entry);
-      if (existing) {
+      if (existing && !fileMissing) {
         updated++;
       } else {
         downloaded++;

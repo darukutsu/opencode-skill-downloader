@@ -1,4 +1,4 @@
-import type { GitHubContentItem, GitHubRelease, GitHubRepoInfo } from "./types";
+import type { GitHubContentItem, GitHubRelease, GitHubRepoInfo, DiscoveredSkill } from "./types";
 export declare const _rateLimitedRepos: Set<string>;
 export declare const _retryTimers: Map<string, NodeJS.Timeout>;
 /**
@@ -29,13 +29,11 @@ export declare function getRawFile(owner: string, repo: string, path: string, br
 /**
  * Discover skill directories in a repo.
  * Checks skills/, .agents/, and root-level skills.md.
+ * If neither candidate dir exists, falls back to a recursive git-trees scan
+ * for marketplace layouts (e.g. cursor/plugins).
  * Returns items with their GitHub sha for change detection.
  */
-export declare function discoverSkills(owner: string, repo: string, branch: string, token?: string): Promise<{
-    path: string;
-    isDirectory: boolean;
-    sha: string;
-}[]>;
+export declare function discoverSkills(owner: string, repo: string, branch: string, token?: string): Promise<DiscoveredSkill[]>;
 /**
  * Extract a skill description from SKILL.md content.
  * First line after # heading or first paragraph.

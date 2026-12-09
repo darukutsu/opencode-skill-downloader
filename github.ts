@@ -1,4 +1,5 @@
-import type { GitHubContentItem, GitHubRelease, GitHubRepoInfo } from "./types";
+import type { GitHubContentItem, GitHubRelease, GitHubRepoInfo, DiscoveredSkill } from "./types";
+import { MAX_MARKETPLACE_DEPTH } from "./tarball.js";
 import { appendFileSync } from "fs";
 
 const USER_AGENT = "OpenCode-Skill-Downloader";
@@ -355,8 +356,84 @@ async function findSkillMdFiles(
 }
 
 /**
+ * Marketplace fallback (e.g. cursor/plugins): repos with no top-level skills/
+ * or .agents/ dir, where skills live at <plugin>/skills/<skill>/SKILL.md.
+ * One recursive git-trees call finds them all — no per-file API calls.
+ * Returns blob shas from the tree response; content is fetched later by sync.
+ */
+interface GitTreeItem {
+  path?: string;
+  type?: string;
+  sha?: string;
+}
+interface GitTreeResponse {
+  tree?: GitTreeItem[];
+  truncated?: boolean;
+}
+
+async function discoverMarketplaceSkills(
+  owner: string,
+  repo: string,
+  branch: string,
+  token?: string,
+): Promise<DiscoveredSkill[]> {
+  const repoSlug = `${owner}/${repo}`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  try {
+    const result = await withFallbackRetry<GitTreeResponse | null>(
+      async (t) => {
+        const resp = await fetch(
+          `https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
+          { headers: buildHeaders(t), signal: controller.signal },
+        );
+        if (resp.ok) {
+          const data = (await resp.json()) as GitTreeResponse;
+          return { ok: true, status: resp.status, data, resp };
+        }
+        return {
+          ok: false,
+          status: resp.status,
+          data: null,
+          resp,
+        };
+      },
+      token,
+      repoSlug,
+      "git/trees(recursive)",
+    );
+
+    if (!result || !Array.isArray(result.tree)) return [];
+    if (result.truncated) {
+      appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] discoverMarketplaceSkills: ${repoSlug} tree truncated (repo too large), results may be incomplete\n`);
+    }
+
+    const results: DiscoveredSkill[] = [];
+    for (const item of result.tree) {
+      if (item.type !== "blob" || !item.path || !item.sha) continue;
+      const segments = item.path.split("/");
+      if (segments[segments.length - 1].toLowerCase() !== "skill.md") continue;
+      if (segments.length - 1 > MAX_MARKETPLACE_DEPTH) continue;
+      const hasContainer = segments
+        .slice(0, -1)
+        .some((s) => s === "skills" || s === ".agents");
+      if (!hasContainer) continue;
+      results.push({ path: item.path, isDirectory: false, sha: item.sha });
+    }
+    appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] discoverMarketplaceSkills: ${repoSlug} found ${results.length} marketplace skills\n`);
+    return results;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/**
  * Discover skill directories in a repo.
  * Checks skills/, .agents/, and root-level skills.md.
+ * If neither candidate dir exists, falls back to a recursive git-trees scan
+ * for marketplace layouts (e.g. cursor/plugins).
  * Returns items with their GitHub sha for change detection.
  */
 export async function discoverSkills(
@@ -364,12 +441,12 @@ export async function discoverSkills(
   repo: string,
   branch: string,
   token?: string,
-): Promise<{ path: string; isDirectory: boolean; sha: string }[]> {
+): Promise<DiscoveredSkill[]> {
   const repoSlug = `${owner}/${repo}`;
   appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] discoverSkills ENTER: ${repoSlug}\n`);
   const candidates = ["skills", ".agents"];
 
-  const results: { path: string; isDirectory: boolean; sha: string }[] = [];
+  const results: DiscoveredSkill[] = [];
 
   for (const candidate of candidates) {
     const items = await getContents(owner, repo, candidate, branch, token);
@@ -393,6 +470,13 @@ export async function discoverSkills(
         appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] discoverSkills: ${repoSlug} NO skill.md found in getContents(${skillMdPath})\n`);
       }
     }
+  }
+
+  // Marketplace fallback (e.g. cursor/plugins): no top-level skills/ or .agents/
+  // found — one recursive git-trees call scans for <plugin>/skills/<skill>/SKILL.md.
+  if (results.length === 0) {
+    const marketplace = await discoverMarketplaceSkills(owner, repo, branch, token);
+    results.push(...marketplace);
   }
 
   // Check for root-level skills.md

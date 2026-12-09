@@ -15,6 +15,14 @@ export interface GitHubContentItem {
   html_url?: string;
 }
 
+export interface DiscoveredSkill {
+  path: string;
+  isDirectory: boolean;
+  sha: string;
+  /** File content when already available (tarball discovery avoids per-file fetches). */
+  content?: string;
+}
+
 export interface GitHubRelease {
   tag_name: string;
   html_url: string;
