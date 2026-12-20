@@ -7,7 +7,7 @@ Tries to universally download skills from online repositories, to your `$OPENCOD
 Install it as a package plugin:
 
 ```sh
-opencode plugin add skill-downloader@latest
+opencode plugin add @darukutsu/skill-downloader@latest
 ```
 
 Or declare it in `opencode.jsonc`:
@@ -15,7 +15,7 @@ Or declare it in `opencode.jsonc`:
 ```jsonc
   "plugins": [
     {
-      "package": "skill-downloader",
+      "package": "@darukutsu/skill-downloader",
       "options": {
         // optional — only needed for private repos.
         // public repos sync via a single tarball download per repo, no GitHub API key required
@@ -25,7 +25,7 @@ Or declare it in `opencode.jsonc`:
   ],
 ```
 
-Pin a version/range (e.g. `"skill-downloader@^1.0.0"`) if you want updates limited to a range.
+Pin a version/range (e.g. `"@darukutsu/skill-downloader@^1.0.0"`) if you want updates limited to a range.
 Use `opencode plugin update` to update it later.
 
 Or install directly from GitHub, using the `darukutsu` slug:
@@ -47,14 +47,14 @@ or in `opencode.jsonc`:
   ],
 ```
 
-npm page: https://www.npmjs.com/package/skill-downloader · Source: https://github.com/darukutsu/opencode-skill-downloader
+npm page: https://www.npmjs.com/package/@darukutsu%2Fskill-downloader · Source: https://github.com/darukutsu/opencode-skill-downloader
 
 ## Configuration
 
 ```jsonc
   "plugins": [
     {
-      "package": "skill-downloader",
+      "package": "@darukutsu/skill-downloader",
       "options": {
         // optional — only needed for private repos.
         // public repos sync via a single tarball download per repo, no GitHub API key required
