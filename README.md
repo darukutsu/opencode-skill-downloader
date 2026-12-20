@@ -4,6 +4,7 @@ Tries to universally download skills from online repositories, to your `$OPENCOD
 
 ## Installation
 
+I'm not planning on publishing on npm because slugs works in opencode + whole process is exhausting with npm.
 Install directly from GitHub, using the `darukutsu` slug:
 
 ```sh
@@ -26,15 +27,7 @@ or in `opencode.jsonc`:
 ```
 
 Pin to a commit or tag if you want to stay put (e.g. `github:darukutsu/opencode-skill-downloader#v1.0.1`);
-append `#main` to track the latest code automatically.
-
-Source: https://github.com/darukutsu/opencode-skill-downloader
-
-> **npm:** the package is named `@darukutsu/skill-downloader`, but publishing is parked on the
-> [`npm-release`](https://github.com/darukutsu/opencode-skill-downloader/tree/npm-release) branch —
-> `master` is GitHub-slug only. When that branch is active, install with
-> `opencode plugin add @darukutsu/skill-downloader@latest` and pin with
-> `"@darukutsu/skill-downloader@^1.0.0"`.
+append `#master` to track the latest code automatically
 
 ## Configuration
 
@@ -65,7 +58,7 @@ That endpoint is not subject to the REST API rate limit, so:
 
 - **no GitHub API key needed** for public repos — even huge ones (800+ skills sync in ~1s)
 - **zero GitHub API calls** per sync; the old Contents-API path (1 call per directory
-  + 1 per skill, quickly burning the 60/hr unauthenticated limit) is only used as a
+  - 1 per skill, quickly burning the 60/hr unauthenticated limit) is only used as a
   fallback when the tarball is unavailable (e.g. private repo, bad branch)
 - change detection uses a SHA-256 hash of each `SKILL.md`, stored in plugin state —
   unchanged skills are skipped on re-sync
@@ -89,7 +82,10 @@ Skills are found in a repo under either layout:
 
 ## Disclaimer
 
-This project was written using mudler/Qwen3.6-35B-A3B-uncensored-heretic-APEX-GGUF on AMD xtx7900 context 256k around 5GB on RAM.
+This project was initially written by using mudler/Qwen3.6-35B-A3B-uncensored-heretic-APEX-GGUF on AMD xtx7900 context 256k around 5GB on RAM.
+Later qwen4-35b-a3b-ud-iq4_xs was use for minor fixes.
+And currently Muse-Glimmer-1.5-30B-UD-Q4_K_XL for npm packaging/github and stuff ongoing.
+
 Total consumed context was around 70k for initial plan, 200k on implementing first fully functional prototype. Took around 30 minutes.
 Then catching bugs and invention of newer ones... lots of compressed context (2MB exported history) and around 2-3hours of doom-scrolling youtube.
 This served me as POC whether smaller selfhosted models are good enough for my usecase, ofc would probably oneshot this with frontier models...
