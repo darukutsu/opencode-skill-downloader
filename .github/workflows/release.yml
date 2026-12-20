@@ -7,6 +7,11 @@ name: Release
 on:
   push:
     branches: [master]
+    # Skip when only docs/CI/meta files change; run on code, package, or license changes.
+    paths-ignore:
+      - README.md
+      - .gitignore
+      - .github/**
 
 permissions:
   contents: write # commit version bump, push tag, create GitHub release
