@@ -4,31 +4,7 @@ Tries to universally download skills from online repositories, to your `$OPENCOD
 
 ## Installation
 
-Install it as a package plugin:
-
-```sh
-opencode plugin add @darukutsu/skill-downloader@latest
-```
-
-Or declare it in `opencode.jsonc`:
-
-```jsonc
-  "plugins": [
-    {
-      "package": "@darukutsu/skill-downloader",
-      "options": {
-        // optional — only needed for private repos.
-        // public repos sync via a single tarball download per repo, no GitHub API key required
-        "githubToken": "{env:GITHUB_ACCESS_TOKEN}"
-      }
-    }
-  ],
-```
-
-Pin a version/range (e.g. `"@darukutsu/skill-downloader@^1.0.0"`) if you want updates limited to a range.
-Use `opencode plugin update` to update it later.
-
-Or install directly from GitHub, using the `darukutsu` slug:
+Install directly from GitHub, using the `darukutsu` slug:
 
 ```sh
 opencode plugin add github:darukutsu/opencode-skill-downloader
@@ -41,20 +17,31 @@ or in `opencode.jsonc`:
     {
       "package": "github:darukutsu/opencode-skill-downloader",
       "options": {
+        // optional — only needed for private repos.
+        // public repos sync via a single tarball download per repo, no GitHub API key required
         "githubToken": "{env:GITHUB_ACCESS_TOKEN}"
       }
     }
   ],
 ```
 
-npm page: https://www.npmjs.com/package/@darukutsu%2Fskill-downloader · Source: https://github.com/darukutsu/opencode-skill-downloader
+Pin to a commit or tag if you want to stay put (e.g. `github:darukutsu/opencode-skill-downloader#v1.0.1`);
+append `#main` to track the latest code automatically.
+
+Source: https://github.com/darukutsu/opencode-skill-downloader
+
+> **npm:** the package is named `@darukutsu/skill-downloader`, but publishing is parked on the
+> [`npm-release`](https://github.com/darukutsu/opencode-skill-downloader/tree/npm-release) branch —
+> `master` is GitHub-slug only. When that branch is active, install with
+> `opencode plugin add @darukutsu/skill-downloader@latest` and pin with
+> `"@darukutsu/skill-downloader@^1.0.0"`.
 
 ## Configuration
 
 ```jsonc
   "plugins": [
     {
-      "package": "@darukutsu/skill-downloader",
+      "package": "github:darukutsu/opencode-skill-downloader",
       "options": {
         // optional — only needed for private repos.
         // public repos sync via a single tarball download per repo, no GitHub API key required
