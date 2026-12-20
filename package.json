@@ -40,6 +40,9 @@
   "homepage": "https://github.com/darukutsu/opencode-skill-downloader#readme",
   "bugs": "https://github.com/darukutsu/opencode-skill-downloader/issues",
   "license": "GPL-3.0-only",
+  "publishConfig": {
+    "access": "public"
+  },
   "devDependencies": {
     "@opencode/plugin": "^2.3.0",
     "@types/node": "^26.6.6",
