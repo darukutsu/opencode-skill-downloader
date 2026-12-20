@@ -17,13 +17,32 @@
   ],
   "scripts": {
     "build": "tsc",
-    "dev": "tsc --watch"
+    "dev": "tsc --watch",
+    "prepack": "npm run build"
   },
   "peerDependencies": {
     "@opencode/plugin": ">=2.0.0"
   },
-  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "author": "darukutsu <darupeter@pm.me>",
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "skills",
+    "github"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/darukutsu/opencode-skill-downloader.git"
+  },
+  "homepage": "https://github.com/darukutsu/opencode-skill-downloader#readme",
+  "bugs": "https://github.com/darukutsu/opencode-skill-downloader/issues",
+  "license": "GPL-3.0-only",
   "devDependencies": {
-    "@types/node": "^26.6.6"
+    "@opencode/plugin": "^2.3.0",
+    "@types/node": "^26.6.6",
+    "typescript": "^6.0.3"
   }
 }

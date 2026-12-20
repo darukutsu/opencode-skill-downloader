@@ -4,16 +4,36 @@ Tries to universally download skills from online repositories, to your `$OPENCOD
 
 ## Installation
 
-Currently, copy project to your `opencode/plugins/skill-downloader` directory.
+Install it as a package plugin:
 
-Later planning implementing release on npm so you can install it more simply.
+```sh
+opencode plugin add skill-downloader@latest
+```
+
+Or declare it in `opencode.jsonc`:
+
+```jsonc
+  "plugins": [
+    {
+      "package": "skill-downloader",
+      "options": {
+        // optional — only needed for private repos.
+        // public repos sync via a single tarball download per repo, no GitHub API key required
+        "githubToken": "{env:GITHUB_ACCESS_TOKEN}"
+      }
+    }
+  ],
+```
+
+Pin a version/range (e.g. `"skill-downloader@^1.0.0"`) if you want updates limited to a range.
+Use `opencode plugin update` to update it later.
 
 ## Configuration
 
 ```jsonc
   "plugins": [
     {
-      "package": "./plugins/skill-downloader",
+      "package": "skill-downloader",
       "options": {
         // optional — only needed for private repos.
         // public repos sync via a single tarball download per repo, no GitHub API key required
