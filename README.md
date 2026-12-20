@@ -28,6 +28,27 @@ Or declare it in `opencode.jsonc`:
 Pin a version/range (e.g. `"skill-downloader@^1.0.0"`) if you want updates limited to a range.
 Use `opencode plugin update` to update it later.
 
+Or install directly from GitHub, using the `darukutsu` slug:
+
+```sh
+opencode plugin add github:darukutsu/opencode-skill-downloader
+```
+
+or in `opencode.jsonc`:
+
+```jsonc
+  "plugins": [
+    {
+      "package": "github:darukutsu/opencode-skill-downloader",
+      "options": {
+        "githubToken": "{env:GITHUB_ACCESS_TOKEN}"
+      }
+    }
+  ],
+```
+
+npm page: https://www.npmjs.com/package/skill-downloader · Source: https://github.com/darukutsu/opencode-skill-downloader
+
 ## Configuration
 
 ```jsonc
