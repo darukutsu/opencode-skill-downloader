@@ -4,19 +4,18 @@ Tries to universally download skills from online repositories, to your `$OPENCOD
 
 ## Installation
 
-I'm not planning on publishing on npm because slugs works in opencode + whole process is exhausting with npm.
-Install directly from GitHub, using the `darukutsu` slug:
+Install it as a package plugin:
 
 ```sh
-opencode plugin add github:darukutsu/opencode-skill-downloader
+opencode plugin add @darukutsu/skill-downloader@latest
 ```
 
-or in `opencode.jsonc`:
+Or declare it in `opencode.jsonc`:
 
 ```jsonc
   "plugins": [
     {
-      "package": "github:darukutsu/opencode-skill-downloader",
+      "package": "@darukutsu/skill-downloader",
       "options": {
         // optional — only needed for private repos.
         // public repos sync via a single tarball download per repo, no GitHub API key required
@@ -26,15 +25,12 @@ or in `opencode.jsonc`:
   ],
 ```
 
-Pin to a commit or tag if you want to stay put (e.g. `github:darukutsu/opencode-skill-downloader#v1.0.1`);
-append `#master` to track the latest code automatically
-
 ## Configuration
 
 ```jsonc
   "plugins": [
     {
-      "package": "github:darukutsu/opencode-skill-downloader",
+      "package": "@darukutsu/skill-downloader",
       "options": {
         // optional — only needed for private repos.
         // public repos sync via a single tarball download per repo, no GitHub API key required
