@@ -1,6 +1,6 @@
 {
   "name": "@darukutsu/skill-downloader",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "OpenCode V2 plugin for downloading and syncing skills from GitHub repositories",
   "type": "module",
   "main": "./dist/index.js",
