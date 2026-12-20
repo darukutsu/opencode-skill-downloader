@@ -16,11 +16,6 @@ Or declare it in `opencode.jsonc`:
   "plugins": [
     {
       "package": "@darukutsu/skill-downloader",
-      "options": {
-        // optional — only needed for private repos.
-        // public repos sync via a single tarball download per repo, no GitHub API key required
-        "githubToken": "{env:GITHUB_ACCESS_TOKEN}"
-      }
     }
   ],
 ```
@@ -39,6 +34,7 @@ Or declare it in `opencode.jsonc`:
     }
   ],
   "skills": [
+    // only github urls for now, some examples:
     "https://github.com/mattpocock/skills",
     "https://github.com/mukul975/anthropic-cybersecurity-skills",
     "https://github.com/anthropics/skills",
