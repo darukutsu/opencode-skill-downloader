@@ -1,8 +1,11 @@
 name: Release
 
-# Every push to master publishes a new minor release:
+# Every push to master publishes a release:
 # bump -> npm publish -> commit bump + tag -> GitHub Release.
 # The bump commit carries [skip ci] so it does not re-trigger this workflow.
+# Bump type: on push, patch by default; put [minor] or [major] in the HEAD
+# commit message to bump that instead. Manual runs (workflow_dispatch) pick
+# the bump type from the input.
 
 on:
   push:
@@ -12,6 +15,17 @@ on:
       - README.md
       - .gitignore
       - .github/**
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump type"
+        type: choice
+        required: true
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
 
 permissions:
   contents: write # commit version bump, push tag, create GitHub release
@@ -44,10 +58,21 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Bump minor version
+      - name: Resolve bump type
+        id: bump-type
+        run: |
+          bump="${{ inputs.bump }}"
+          if [ -z "$bump" ]; then
+            # Push event: [major]/[minor] marker in HEAD commit, else patch.
+            marker=$(git log -1 --pretty=%B | grep -oE '\[(major|minor)\]' | head -1 | tr -d '[]' || true)
+            bump="${marker:-patch}"
+          fi
+          echo "bump=$bump" >> "$GITHUB_OUTPUT"
+
+      - name: Bump version
         id: bump
         run: |
-          npm version minor --no-git-tag-version
+          npm version "${{ steps.bump-type.outputs.bump }}" --no-git-tag-version
           echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
 
       - name: Publish to npm (Trusted Publishing / OIDC)
