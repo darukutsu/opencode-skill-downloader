@@ -12,6 +12,8 @@ test("setup registers /skills-refresh and reloads commands", async () => {
   writeFileSync(skillFile, "# Demo\n");
 
   const added = [];
+  const synthetics = [];
+  let prompts = 0;
   let commandReloads = 0;
   let skillTransforms = 0;
   const ctx = {
@@ -27,7 +29,10 @@ test("setup registers /skills-refresh and reloads commands", async () => {
       transform: async (cb) => { skillTransforms++; cb({ get: () => undefined, add: () => {}, update: () => {}, remove: () => {} }); return { dispose: async () => {} }; },
       reload: async () => {},
     },
-    session: { prompt: async () => {} },
+    session: {
+      prompt: async () => { prompts++; },
+      synthetic: async (msg) => { synthetics.push(msg); },
+    },
     storage: {
       // Fresh state: the background sync re-registers from disk, no network.
       get: async (key) => key === "skill-downloader/owner/repo"
@@ -50,6 +55,22 @@ test("setup registers /skills-refresh and reloads commands", async () => {
   // Second setup (hot-reload dedup): command already registered, no duplicate.
   await plugin.setup(ctx);
   assert.equal(added.length, 1);
+
+  // Executing the command must report via synthetic messages only —
+  // session.prompt would trigger an AI turn.
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response("not found", { status: 404 });
+  try {
+    await added[0].execute({ sessionID: "ses_test", delivery: "queue" });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.equal(prompts, 0, "execute must not prompt the session (no AI turn)");
+  assert.equal(synthetics.length, 2);
+  assert.match(synthetics[0].text, /Refreshing skills/);
+  assert.equal(synthetics[0].resume, false);
+  assert.equal(synthetics[1].text, "Skills refresh complete.");
+  assert.equal(synthetics[1].resume, false);
 
   await cleanup();
 });

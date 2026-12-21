@@ -235,13 +235,21 @@ export default Plugin.define({
         editor.add({
           name: "skills-refresh",
           description: "Refresh and update skills from GitHub repositories",
-          execute: async ({ sessionID, prompt, delivery }) => {
-            await performFullSync(ctx, skillUrls, { ...options, githubToken }, true);
-            // Send confirmation to the session
-            await ctx.session.prompt({
+          execute: async ({ sessionID, delivery }) => {
+            // Like /unload in model-unloader: report via synthetic messages
+            // only — never prompt the session, so no AI turn is triggered.
+            await ctx.session.synthetic({
               sessionID,
-              text: `Skills refresh triggered. Updating from ${skillUrls.length} repositories...`,
+              text: `Refreshing skills from ${skillUrls.length} repositories...`,
               delivery,
+              resume: false,
+            });
+            await performFullSync(ctx, skillUrls, { ...options, githubToken }, true);
+            await ctx.session.synthetic({
+              sessionID,
+              text: "Skills refresh complete.",
+              delivery,
+              resume: false,
             });
           },
         });
