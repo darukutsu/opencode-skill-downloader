@@ -1,2 +1,7 @@
 node_modules/
 *.log
+dist/
+types/
+.rumdl_cache/
+plan
+prompts/
