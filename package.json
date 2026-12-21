@@ -18,6 +18,8 @@
   "scripts": {
     "build": "tsc",
     "dev": "tsc --watch",
+    "test": "npm run build && node --test test/unit.test.mjs test/sync.test.mjs",
+    "test:live": "npm run build && SKILL_DOWNLOADER_LIVE=1 node --test test/live.test.mjs",
     "prepack": "npm run build"
   },
   "peerDependencies": {
