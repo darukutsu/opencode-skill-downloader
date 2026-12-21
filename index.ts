@@ -9,6 +9,9 @@ import { appendFileSync } from "fs";
 
 // Prevent multiple setup() calls from hot-reload re-triggering sync
 let _synced = false;
+// Command registrations live in the plugin scope and are disposed on unload,
+// so this flag (not _synced) tracks whether registration still applies.
+let _commandRegistered = false;
 
 /**
  * Read skills array from opencode.jsonc config file.
@@ -223,6 +226,32 @@ export default Plugin.define({
       return;
     }
 
+    // Register /skills-refresh command (forces a sync, bypassing freshness
+    // check). Done before the _synced guard: a plugin reload disposes the
+    // previous registration, so it must be re-applied on every setup() even
+    // when the sync itself is skipped.
+    if (!_commandRegistered) {
+      await ctx.command.transform((editor) => {
+        editor.add({
+          name: "skills-refresh",
+          description: "Refresh and update skills from GitHub repositories",
+          execute: async ({ sessionID, prompt, delivery }) => {
+            await performFullSync(ctx, skillUrls, { ...options, githubToken }, true);
+            // Send confirmation to the session
+            await ctx.session.prompt({
+              sessionID,
+              text: `Skills refresh triggered. Updating from ${skillUrls.length} repositories...`,
+              delivery,
+            });
+          },
+        });
+      });
+      _commandRegistered = true;
+      // Make the registration visible immediately instead of waiting for the
+      // host's next command rescan.
+      await ctx.command.reload();
+    }
+
     // Skip re-sync on subsequent setup() calls (hot-reload dedup)
     if (_synced) {
       debugLog("already synced, skipping");
@@ -235,23 +264,6 @@ export default Plugin.define({
       `[skill-downloader] Initialized with ${skillUrls.length} repository URLs.`,
     );
     debugLog(`${skillUrls.length} URLs, starting sync`);
-
-    // Register /skills-refresh command (forces a sync, bypassing freshness check)
-    await ctx.command.transform((editor) => {
-      editor.add({
-        name: "skills-refresh",
-        description: "Refresh and update skills from GitHub repositories",
-        execute: async ({ sessionID, prompt, delivery }) => {
-          await performFullSync(ctx, skillUrls, { ...options, githubToken }, true);
-          // Send confirmation to the session
-          await ctx.session.prompt({
-            sessionID,
-            text: `Skills refresh triggered. Updating from ${skillUrls.length} repositories...`,
-            delivery,
-          });
-        },
-      });
-    });
 
     // Initial sync on load — fire-and-forget, don't block OpenCode startup.
     // Fresh repos (synced within minSyncIntervalMs) skip the network and
@@ -268,6 +280,8 @@ export default Plugin.define({
     // One-shot: no background polling. Plugin stops after sync.
     // User must restart OpenCode to re-download.
     return () => {
+      // Unload disposes the command registration; allow re-registering next setup.
+      _commandRegistered = false;
       // Clear all pending rate limit retry timers
       for (const [repo, t] of _retryTimers) {
         clearTimeout(t);
