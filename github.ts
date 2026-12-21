@@ -1,6 +1,6 @@
 import type { GitHubContentItem, GitHubRelease, GitHubRepoInfo, DiscoveredSkill } from "./types";
 import { MAX_MARKETPLACE_DEPTH } from "./tarball.js";
-import { appendFileSync } from "fs";
+import { debugLog } from "./debug.js";
 
 const USER_AGENT = "OpenCode-Skill-Downloader";
 
@@ -30,7 +30,7 @@ function scheduleRetry(repoSlug: string, resetTime: number): void {
     _retryTimers.delete(repoSlug);
     console.log(`[skill-downloader] Rate limit reset for ${repoSlug}, retrying.`);
   }, waitMs));
-  appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] Scheduled retry for ${repoSlug} in ${Math.round(waitMs / 1000)}s (reset at ${new Date(resetTime * 1000).toISOString()})\n`);
+  debugLog(`Scheduled retry for ${repoSlug} in ${Math.round(waitMs / 1000)}s (reset at ${new Date(resetTime * 1000).toISOString()})`);
 }
 
 /**
@@ -107,7 +107,7 @@ async function withFallbackRetry<T>(
   // 1. Try with token first (higher rate limit: 5000/hr vs 60/hr)
   if (token) {
     const authResult = await fn(token);
-    appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] withFallbackRetry: ${repoSlug} ${operation} auth-first status=${authResult.status} ok=${authResult.ok}\n`);
+    debugLog(`withFallbackRetry: ${repoSlug} ${operation} auth-first status=${authResult.status} ok=${authResult.ok}`);
     if (authResult.ok) {
       return authResult.data;
     }
@@ -115,7 +115,7 @@ async function withFallbackRetry<T>(
     if (authResult.status === 403) {
       const rateLimited = authResult.resp ? await isRateLimit(authResult.resp) : true;
       if (rateLimited) {
-        appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] withFallbackRetry: ${repoSlug} ${operation} auth rate-limited, falling back to unauth\n`);
+        debugLog(`withFallbackRetry: ${repoSlug} ${operation} auth rate-limited, falling back to unauth`);
         // Schedule auto-retry when rate limit resets
         const resetHeader = authResult.resp?.headers.get("X-RateLimit-Reset");
         if (resetHeader) {
@@ -123,7 +123,7 @@ async function withFallbackRetry<T>(
           scheduleRetry(repoSlug, resetTime);
         }
       } else {
-        appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] withFallbackRetry: ${repoSlug} ${operation} auth 403 but rate limit remaining > 0 — token likely invalid\n`);
+        debugLog(`withFallbackRetry: ${repoSlug} ${operation} auth 403 but rate limit remaining > 0 — token likely invalid`);
         console.log(`[skill-downloader] Token appears invalid for ${repoSlug} ${operation} (HTTP 403, rate limit remaining > 0). Trying unauthenticated.`);
       }
     } else if (authResult.status === 401) {
@@ -133,7 +133,7 @@ async function withFallbackRetry<T>(
 
   // 2. Fallback to unauthenticated
   const unauthResult = await fn(undefined);
-  appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] withFallbackRetry: ${repoSlug} ${operation} unauth status=${unauthResult.status} ok=${unauthResult.ok}\n`);
+  debugLog(`withFallbackRetry: ${repoSlug} ${operation} unauth status=${unauthResult.status} ok=${unauthResult.ok}`);
   if (unauthResult.ok) {
     return unauthResult.data;
   }
@@ -233,7 +233,7 @@ export async function getContents(
   token?: string,
 ): Promise<GitHubContentItem[]> {
   const repoSlug = `${owner}/${repo}`;
-  appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] getContents ENTER: ${repoSlug} path=${path}\n`);
+  debugLog(`getContents ENTER: ${repoSlug} path=${path}`);
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10000);
 
@@ -319,7 +319,9 @@ export async function getRawFile(
 
 /**
  * Recursively discover SKILL.md files in a directory tree.
- * Returns paths to all SKILL.md files found.
+ * Returns each file with the blob sha from its directory listing, so the
+ * caller doesn't need one extra getContents call per file.
+ * Subdirectories are explored concurrently.
  */
 async function findSkillMdFiles(
   owner: string,
@@ -328,30 +330,27 @@ async function findSkillMdFiles(
   branch: string,
   token?: string,
   depth: number = 0,
-): Promise<string[]> {
+): Promise<DiscoveredSkill[]> {
   const items = await getContents(owner, repo, dirPath, branch, token);
   if (items.length === 0) return [];
 
-  const results: string[] = [];
+  const results: DiscoveredSkill[] = [];
   const dirsToExplore: string[] = [];
 
   for (const item of items) {
     if (item.type === "file" && item.name.toLowerCase() === "skill.md") {
       const fullPath = dirPath ? `${dirPath}/${item.name}` : item.name;
-      results.push(fullPath);
+      results.push({ path: fullPath, isDirectory: false, sha: item.sha });
     } else if (item.type === "dir" && depth < 5) {
-      // Recurse into subdirectories (limit depth to 5 levels)
       const subPath = dirPath ? `${dirPath}/${item.name}` : item.name;
       dirsToExplore.push(subPath);
     }
   }
 
-  // Recurse into subdirectories
-  for (const subPath of dirsToExplore) {
-    const subResults = await findSkillMdFiles(owner, repo, subPath, branch, token, depth + 1);
-    results.push(...subResults);
-  }
-
+  const subResults = await Promise.all(
+    dirsToExplore.map((subPath) => findSkillMdFiles(owner, repo, subPath, branch, token, depth + 1)),
+  );
+  for (const sub of subResults) results.push(...sub);
   return results;
 }
 
@@ -405,7 +404,7 @@ async function discoverMarketplaceSkills(
 
     if (!result || !Array.isArray(result.tree)) return [];
     if (result.truncated) {
-      appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] discoverMarketplaceSkills: ${repoSlug} tree truncated (repo too large), results may be incomplete\n`);
+      debugLog(`discoverMarketplaceSkills: ${repoSlug} tree truncated (repo too large), results may be incomplete`);
     }
 
     const results: DiscoveredSkill[] = [];
@@ -420,7 +419,7 @@ async function discoverMarketplaceSkills(
       if (!hasContainer) continue;
       results.push({ path: item.path, isDirectory: false, sha: item.sha });
     }
-    appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] discoverMarketplaceSkills: ${repoSlug} found ${results.length} marketplace skills\n`);
+    debugLog(`discoverMarketplaceSkills: ${repoSlug} found ${results.length} marketplace skills`);
     return results;
   } catch {
     return [];
@@ -430,8 +429,32 @@ async function discoverMarketplaceSkills(
 }
 
 /**
+ * Root-level layout (e.g. garrytan/gstack): each top-level directory is
+ * itself a skill, <dir>/SKILL.md. One listing per top-level dir, in parallel.
+ * Mirrors the tarball path; a bare root SKILL.md is ignored.
+ */
+async function discoverRootLevelSkills(
+  owner: string,
+  repo: string,
+  branch: string,
+  rootItems: GitHubContentItem[],
+  token?: string,
+): Promise<DiscoveredSkill[]> {
+  // Skip skills/ and .agents/: already covered by the candidate scan.
+  const dirs = rootItems.filter((i) => i.type === "dir" && i.name !== "skills" && i.name !== ".agents");
+  const found = await Promise.all(
+    dirs.map(async (dir) => {
+      const items = await getContents(owner, repo, dir.name, branch, token);
+      const file = items.find((i) => i.type === "file" && i.name.toLowerCase() === "skill.md");
+      return file ? { path: `${dir.name}/${file.name}`, isDirectory: false, sha: file.sha } : null;
+    }),
+  );
+  return found.filter((s): s is DiscoveredSkill => s !== null);
+}
+
+/**
  * Discover skill directories in a repo.
- * Checks skills/, .agents/, and root-level skills.md.
+ * Checks skills/, .agents/, root-level <dir>/SKILL.md, and root skills.md.
  * If neither candidate dir exists, falls back to a recursive git-trees scan
  * for marketplace layouts (e.g. cursor/plugins).
  * Returns items with their GitHub sha for change detection.
@@ -443,53 +466,40 @@ export async function discoverSkills(
   token?: string,
 ): Promise<DiscoveredSkill[]> {
   const repoSlug = `${owner}/${repo}`;
-  appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] discoverSkills ENTER: ${repoSlug}\n`);
-  const candidates = ["skills", ".agents"];
+  debugLog(`discoverSkills ENTER: ${repoSlug}`);
 
-  const results: DiscoveredSkill[] = [];
+  // Candidate trees and the root listing are independent: fetch concurrently.
+  // findSkillMdFiles fetches its own root listing, so no pre-check fetch.
+  const [candidateResults, rootItems] = await Promise.all([
+    Promise.all(["skills", ".agents"].map(async (candidate) => {
+      const found = await findSkillMdFiles(owner, repo, candidate, branch, token);
+      debugLog(`discoverSkills: ${repoSlug} ${candidate} found ${found.length} SKILL.md files`);
+      return found;
+    })),
+    getContents(owner, repo, "", branch, token),
+  ]);
+  const results = candidateResults.flat();
 
-  for (const candidate of candidates) {
-    const items = await getContents(owner, repo, candidate, branch, token);
-    appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] discoverSkills: ${repoSlug} getContents(${candidate}) returned ${items.length} items\n`);
-    if (items.length === 0) continue;
-
-    // Recursively find SKILL.md files in this directory tree
-    const skillMdPaths = await findSkillMdFiles(owner, repo, candidate, branch, token);
-    appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] discoverSkills: ${repoSlug} ${candidate} found ${skillMdPaths.length} SKILL.md files\n`);
-
-    for (const skillMdPath of skillMdPaths) {
-      appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] discoverSkills: ${repoSlug} processing skill: ${skillMdPath}\n`);
-      // Get the sha of the SKILL.md file itself
-      const fileItems = await getContents(owner, repo, skillMdPath, branch, token);
-      appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] discoverSkills: ${repoSlug} getContents(${skillMdPath}) returned ${fileItems?.length ?? 0} items\n`);
-      const skillFile = fileItems?.find((i: { name: string }) => i.name.toLowerCase() === "skill.md");
-      if (skillFile) {
-        results.push({ path: skillMdPath, isDirectory: false, sha: skillFile.sha });
-        appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] discoverSkills: ${repoSlug} added ${skillMdPath} sha=${skillFile.sha}\n`);
-      } else {
-        appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] discoverSkills: ${repoSlug} NO skill.md found in getContents(${skillMdPath})\n`);
-      }
-    }
-  }
+  // Root-level <dir>/SKILL.md skills (e.g. garrytan/gstack), unconditional.
+  const rootLevel = await discoverRootLevelSkills(owner, repo, branch, rootItems, token);
+  debugLog(`discoverSkills: ${repoSlug} root-level found ${rootLevel.length} SKILL.md files`);
+  results.push(...rootLevel);
 
   // Marketplace fallback (e.g. cursor/plugins): no top-level skills/ or .agents/
   // found — one recursive git-trees call scans for <plugin>/skills/<skill>/SKILL.md.
-  if (results.length === 0) {
+  if (candidateResults.flat().length === 0) {
     const marketplace = await discoverMarketplaceSkills(owner, repo, branch, token);
     results.push(...marketplace);
   }
 
-  // Check for root-level skills.md
-  const rootItems = await getContents(owner, repo, "", branch, token);
-  appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] discoverSkills: ${repoSlug} getContents(root) returned ${rootItems.length} items\n`);
+  debugLog(`discoverSkills: ${repoSlug} getContents(root) returned ${rootItems.length} items`);
   for (const item of rootItems) {
     if (item.type === "file" && item.name.toLowerCase() === "skills.md") {
       results.push({ path: "skills.md", isDirectory: false, sha: item.sha });
     }
   }
 
-  appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] discoverSkills: ${repoSlug} total results: ${results.length}\n`);
-  appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] discoverSkills: ${repoSlug} RETURNING ${results.length} results\n`);
+  debugLog(`discoverSkills: ${repoSlug} total results: ${results.length}`);
   return results;
 }
 

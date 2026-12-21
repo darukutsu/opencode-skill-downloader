@@ -29,7 +29,12 @@ Or declare it in `opencode.jsonc`:
       "options": {
         // optional — only needed for private repos.
         // public repos sync via a single tarball download per repo, no GitHub API key required
-        "githubToken": "{env:GITHUB_ACCESS_TOKEN}"
+        "githubToken": "{env:GITHUB_ACCESS_TOKEN}",
+        // optional — repos synced more recently than this are re-registered
+        // from local disk on startup instead of re-downloading (default: 900000 = 15 min)
+        "minSyncIntervalMs": 900000,
+        // optional — max repos synced concurrently on startup (default: 3)
+        "syncConcurrency": 3
       }
     }
   ],
@@ -54,6 +59,9 @@ That endpoint is not subject to the REST API rate limit, so:
   fallback when the tarball is unavailable (e.g. private repo, bad branch)
 - change detection uses a SHA-256 hash of each `SKILL.md`, stored in plugin state —
   unchanged skills are skipped on re-sync
+- opening a new directory is fast: within `minSyncIntervalMs` of the last sync,
+  skills are re-registered from the local skills directory with no network
+  request. `/skills-refresh` (or setting `minSyncIntervalMs: 0`) forces a full sync.
 
 ### Where skills are discovered
 
@@ -61,6 +69,8 @@ Skills are found in a repo under either layout:
 
 - **Standard** — `SKILL.md` files inside a top-level `skills/` or `.agents/` directory
   (up to 5 levels deep), plus an optional root `skills.md` index.
+- **Root-level** — each top-level directory is itself a skill: `<dir>/SKILL.md`
+  (e.g. [garrytan/gstack](https://github.com/garrytan/gstack)).
 - **Marketplace** — repos like [cursor/plugins](https://github.com/cursor/plugins) have no
   top-level `skills/` dir; each plugin is its own directory holding `skills/<skill>/SKILL.md`.
   These are auto-detected (skills registered as `<plugin>/<skill>`, e.g. `teaching/create-learning-path`).
@@ -87,6 +97,6 @@ I tested only these repositories you see in configuration step, but should work 
 I don't understand typescript at all.
 I don't plan to maintain this, adding features, unless beneficial to me. I'm open to pull-requests, or fork it.
 
-Might clutter `.local/share/opencode/log/opencode.log`, rest of debug logs are in `/tmp/opencode-skill-downloader-debug.log`, untested for Windows environment.
+Might clutter `.local/share/opencode/log/opencode.log`. Debug logging is off by default; set `OPENCODE_SKILL_DOWNLOADER_DEBUG=1` to write `/tmp/opencode-skill-downloader-debug.log`, untested for Windows environment.
 
 Hopefully one day, opencode will integrate similar capability into their `skills:` config entry

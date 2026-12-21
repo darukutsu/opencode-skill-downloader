@@ -16,7 +16,14 @@ export class SkillStorage {
     if (!raw) return null;
 
     const obj = raw as { repoUrl?: string; lastFetchedAt?: string; lastReleaseTag?: string; skills?: [string, SkillEntry][] };
-    const skillsMap = new Map<string, SkillEntry>(obj.skills || []);
+    // Persisted entries never carry `content` (disk is the source of truth);
+    // drop it if an older state still has it, so it isn't re-serialized.
+    const skillsMap = new Map<string, SkillEntry>(
+      (obj.skills || []).map(([name, entry]) => {
+        const { content: _content, ...rest } = entry;
+        return [name, rest];
+      }),
+    );
 
     return {
       repoUrl: obj.repoUrl ?? "",
@@ -28,8 +35,13 @@ export class SkillStorage {
 
   async setState(state: SkillState): Promise<void> {
     const key = `skill-downloader/${this.repoSlug}`;
-    // Convert Map to array for JSON storage
-    const skillsArray = Array.from(state.skills.entries()) as [string, SkillEntry][];
+    // Strip `content` before persisting: storing every SKILL.md body in
+    // plugin state duplicated the on-disk files and made every getState /
+    // setState serialize megabytes. Disk files are re-read on demand.
+    const skillsArray: [string, SkillEntry][] = Array.from(state.skills.entries(), ([name, entry]) => {
+      const { content: _content, ...rest } = entry;
+      return [name, rest];
+    });
     const payload: Record<string, unknown> = {
       repoUrl: state.repoUrl,
       lastFetchedAt: state.lastFetchedAt,

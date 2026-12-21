@@ -1,8 +1,9 @@
 import { Plugin, Skill } from "@opencode/plugin";
 import { parseGitHubUrl, _retryTimers } from "./github.js";
 import { SkillStorage } from "./storage.js";
-import { syncSkills } from "./sync.js";
+import { syncSkills, type SyncResult } from "./sync.js";
 import { getConfigDir, getLogPath, join } from "./paths.js";
+import { debugLog, flushDebugLog } from "./debug.js";
 import type { GitHubRepoInfo, SkillDownloaderOptions } from "./types.js";
 import { appendFileSync } from "fs";
 
@@ -15,7 +16,6 @@ let _synced = false;
  */
 async function readSkillsFromConfig(): Promise<string[]> {
   const fs = await import("fs");
-  const path = await import("path");
 
   const configPath = join(getConfigDir(), "opencode.jsonc");
 
@@ -73,61 +73,117 @@ async function readSkillsFromConfig(): Promise<string[]> {
 const SYNC_TIMEOUT_MS = 120000; // 120 seconds max — repos with 100+ dirs need time
 
 /**
- * Perform a full sync for all configured URLs.
- * Times out after 10s to prevent blocking OpenCode's main thread.
+ * Apply all repos' registrations in one transform + one reload, instead of
+ * one transform per removed skill and one reload per repo. Runs after the
+ * parallel sync phase, so concurrent syncs can't race on ctx.skill.
+ */
+async function applyRegistrations(
+  ctx: Plugin.Context,
+  results: { repoSlug: string; result: SyncResult }[],
+): Promise<void> {
+  const upserts = results.flatMap(({ repoSlug, result }) =>
+    result.upserts.map((entry) => ({ id: `${repoSlug}/${entry.name}`, entry })),
+  );
+  const removals = results.flatMap(({ repoSlug, result }) =>
+    result.removals.map((name) => `${repoSlug}/${name}`),
+  );
+  if (upserts.length === 0 && removals.length === 0) return;
+
+  await ctx.skill.transform((editor) => {
+    for (const id of removals) editor.remove(id);
+    for (const { id, entry } of upserts) {
+      const existing = editor.get(id);
+      if (existing) {
+        editor.update(id, (skill) => {
+          skill.description = entry.description;
+          skill.content = entry.content ?? "";
+        });
+      } else {
+        editor.add({
+          id: Skill.ID.make(id),
+          name: Skill.Name.make(entry.name),
+          description: entry.description,
+          path: Skill.Info.fields.path.make(entry.path),
+          content: entry.content ?? "",
+        });
+      }
+    }
+  });
+  await ctx.skill.reload();
+}
+
+/**
+ * Perform a sync for all configured URLs. Repos are synced concurrently
+ * (bounded by syncConcurrency); registration happens once afterwards.
+ * Times out after SYNC_TIMEOUT_MS to prevent blocking OpenCode's main thread.
  */
 async function performFullSync(
   ctx: Plugin.Context,
   urls: string[],
   options: SkillDownloaderOptions,
+  force = false,
 ): Promise<void> {
-  appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] performFullSync called with ${urls.length} urls\n`);
+  debugLog(`performFullSync called with ${urls.length} urls, force=${force}`);
 
   let timedOut = false;
   let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<void>((resolve) => {
     timeoutHandle = setTimeout(() => {
       timedOut = true;
-      appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] performFullSync TIMEOUT after ${SYNC_TIMEOUT_MS}ms\n`);
+      debugLog(`performFullSync TIMEOUT after ${SYNC_TIMEOUT_MS}ms`);
       console.log(`[skill-downloader] Sync timeout after ${SYNC_TIMEOUT_MS}ms, resetting sync flag for retry.`);
       resolve();
     }, SYNC_TIMEOUT_MS);
   });
 
-  try {
-    await Promise.race([
-      (async () => {
-        for (const url of urls) {
-          const repoInfo = parseGitHubUrl(url);
-          appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] parsing ${url}: ${JSON.stringify(repoInfo)}\n`);
-          if (!repoInfo) {
-            appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] invalid URL: ${url}\n`);
-            console.log(`[skill-downloader] Invalid URL: ${url}, skipping`);
-            continue;
-          }
+  const work = (async () => {
+    const parsed: { repoInfo: GitHubRepoInfo; repoSlug: string }[] = [];
+    for (const url of urls) {
+      const repoInfo = parseGitHubUrl(url);
+      debugLog(`parsing ${url}: ${JSON.stringify(repoInfo)}`);
+      if (!repoInfo) {
+        debugLog(`invalid URL: ${url}`);
+        console.log(`[skill-downloader] Invalid URL: ${url}, skipping`);
+        continue;
+      }
+      parsed.push({ repoInfo, repoSlug: `${repoInfo.owner}/${repoInfo.repo}` });
+    }
 
-          const repoSlug = `${repoInfo.owner}/${repoInfo.repo}`;
-          appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] SYNCING repo: ${repoSlug}\n`);
+    // Worker pool over repos — previously strictly sequential, so total
+    // startup cost was the sum of every repo's download + parse.
+    const concurrency = Math.max(1, Math.min(8, options.syncConcurrency ?? 3));
+    const outcomes: { repoSlug: string; result: SyncResult }[] = [];
+    let next = 0;
+    await Promise.all(
+      Array.from({ length: Math.min(concurrency, parsed.length) }, async () => {
+        while (next < parsed.length) {
+          const { repoInfo, repoSlug } = parsed[next++];
+          debugLog(`SYNCING repo: ${repoSlug}`);
           console.log(`[skill-downloader] Syncing ${repoSlug}...`);
-
-          const storage = new SkillStorage(ctx, repoSlug);
-
           try {
-            await syncSkills(ctx, repoInfo, storage, options);
+            const result = await syncSkills(repoInfo, new SkillStorage(ctx, repoSlug), options, force);
+            outcomes.push({ repoSlug, result });
           } catch (err) {
             console.log(`[skill-downloader] Error syncing ${repoSlug}: ${err}`);
-            appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] syncSkills ERROR: ${repoSlug}: ${err}\n`);
+            debugLog(`syncSkills ERROR: ${repoSlug}: ${err}`);
           }
         }
-      })(),
-      timeoutPromise,
-    ]);
+      }),
+    );
+
+    await applyRegistrations(ctx, outcomes);
+  })();
+
+  try {
+    // Race only bounds how long setup waits; `work` keeps running detached
+    // (and still registers) if the timeout wins.
+    await Promise.race([work, timeoutPromise]);
   } finally {
     clearTimeout(timeoutHandle); // stop phantom TIMEOUT firing 120s after a successful sync
     if (timedOut) {
       // Reset _synced so next setup() call can retry
       _synced = false;
-      appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] _synced reset after timeout\n`);
+      debugLog("_synced reset after timeout");
     }
   }
 }
@@ -135,8 +191,7 @@ async function performFullSync(
 export default Plugin.define({
   id: "skill-downloader",
   async setup(ctx) {
-    // Debug: write to file to verify setup runs
-    appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] setup called\n`);
+    debugLog("setup called");
 
     const options = (ctx.options || {}) as SkillDownloaderOptions;
     let skillUrls = options.skillUrls || [];
@@ -149,28 +204,28 @@ export default Plugin.define({
       ...options,
       githubToken: options.githubToken ? "[redacted]" : options.githubToken,
     };
-    appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] options: ${JSON.stringify(logOptions)}\n`);
-    appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] skillUrls from options: ${JSON.stringify(skillUrls)}\n`);
+    debugLog(`options: ${JSON.stringify(logOptions)}`);
+    debugLog(`skillUrls from options: ${JSON.stringify(skillUrls)}`);
 
     // Fallback: read from opencode.jsonc skills array
     if (skillUrls.length === 0) {
-      appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] reading fallback config\n`);
+      debugLog("reading fallback config");
       const fallbackUrls = await readSkillsFromConfig();
-      appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] fallback urls: ${JSON.stringify(fallbackUrls)}\n`);
+      debugLog(`fallback urls: ${JSON.stringify(fallbackUrls)}`);
       if (fallbackUrls.length > 0) {
         skillUrls = fallbackUrls;
       }
     }
 
     if (skillUrls.length === 0) {
-      appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] no skill URLs, returning\n`);
+      debugLog("no skill URLs, returning");
       console.log("[skill-downloader] No skill URLs configured, exiting.");
       return;
     }
 
     // Skip re-sync on subsequent setup() calls (hot-reload dedup)
     if (_synced) {
-      appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] already synced, skipping\n`);
+      debugLog("already synced, skipping");
       console.log("[skill-downloader] Already synced, skipping duplicate setup() call.");
       return;
     }
@@ -179,15 +234,15 @@ export default Plugin.define({
     console.log(
       `[skill-downloader] Initialized with ${skillUrls.length} repository URLs.`,
     );
-    appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] ${skillUrls.length} URLs, starting sync\n`);
+    debugLog(`${skillUrls.length} URLs, starting sync`);
 
-    // Register /skills-refresh command
+    // Register /skills-refresh command (forces a sync, bypassing freshness check)
     await ctx.command.transform((editor) => {
       editor.add({
         name: "skills-refresh",
         description: "Refresh and update skills from GitHub repositories",
         execute: async ({ sessionID, prompt, delivery }) => {
-          await performFullSync(ctx, skillUrls, { ...options, githubToken });
+          await performFullSync(ctx, skillUrls, { ...options, githubToken }, true);
           // Send confirmation to the session
           await ctx.session.prompt({
             sessionID,
@@ -198,17 +253,17 @@ export default Plugin.define({
       });
     });
 
-    // Initial sync on load — fire-and-forget with timeout, don't block OpenCode startup
+    // Initial sync on load — fire-and-forget, don't block OpenCode startup.
+    // Fresh repos (synced within minSyncIntervalMs) skip the network and
+    // re-register from local disk, so opening a new directory is fast.
     (async () => {
-      appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] Starting initial sync (fire-and-forget)\n`);
+      debugLog("Starting initial sync (fire-and-forget)");
       appendFileSync(getLogPath(), `[${new Date().toISOString()}] [skill-downloader] Starting initial sync\n`);
       await performFullSync(ctx, skillUrls, { ...options, githubToken });
-      appendFileSync("/tmp/opencode-skill-downloader-debug.log", `[${new Date().toISOString()}] Initial sync complete\n`);
+      debugLog("Initial sync complete");
       appendFileSync(getLogPath(), `[${new Date().toISOString()}] [skill-downloader] Initial sync complete\n`);
+      await flushDebugLog();
     })();
-
-    // Yield to event loop so OpenCode stays responsive during sync
-    await new Promise((resolve) => setTimeout(resolve, 0));
 
     // One-shot: no background polling. Plugin stops after sync.
     // User must restart OpenCode to re-download.
@@ -218,6 +273,7 @@ export default Plugin.define({
         clearTimeout(t);
       }
       _retryTimers.clear();
+      void flushDebugLog();
       console.log("[skill-downloader] Plugin unloaded, timers cleaned up.");
     };
   },

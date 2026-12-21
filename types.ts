@@ -33,7 +33,9 @@ export interface GitHubRelease {
 export interface SkillEntry {
   name: string;
   description: string;
-  content: string;
+  /** File content. Present only for freshly downloaded skills; persisted
+   *  state strips it (the file on disk is the source of truth). */
+  content?: string;
   sha: string;
   path: string;
 }
@@ -51,4 +53,13 @@ export interface SkillDownloaderOptions {
   autoRefresh?: false;
   refreshIntervalMs?: number;
   githubToken?: string;
+  /**
+   * Minimum interval between network syncs on startup. When a repo was
+   * synced more recently than this, startup re-registers skills from local
+   * disk instead of re-downloading the repo tarball. Default: 15 minutes.
+   * Set to 0 to always check GitHub on startup. `/skills-refresh` bypasses it.
+   */
+  minSyncIntervalMs?: number;
+  /** Max repos synced concurrently. Default: 3 (clamped 1-8). */
+  syncConcurrency?: number;
 }

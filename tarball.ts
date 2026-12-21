@@ -1,5 +1,8 @@
-import { gunzipSync } from "zlib";
+import { gunzip } from "zlib";
 import { createHash } from "crypto";
+import { promisify } from "util";
+
+const gunzipAsync = promisify(gunzip);
 import type { DiscoveredSkill } from "./types";
 
 const USER_AGENT = "OpenCode-Skill-Downloader";
@@ -40,12 +43,27 @@ function isZeroBlock(block: Buffer): boolean {
 }
 
 /**
- * Parse a tar buffer into a map of repo-relative path -> file content.
- * The top-level directory GitHub adds (e.g. "repo-main/") is stripped.
- * Regular files are kept; dirs, symlinks, and special entries are skipped.
- * Handles ustar prefix fields and GNU long-name ('L') entries.
+ * Whether a repo-relative path could be a skill file worth keeping:
+ * a SKILL.md within marketplace depth, or the root skills.md index.
+ * Exact container/depth rules are applied later in discoverInTarball;
+ * this filter just keeps non-skill files (images, code, ...) out of memory.
  */
-function parseTar(tar: Buffer): Map<string, Buffer> {
+function isSkillCandidate(path: string): boolean {
+  if (path.toLowerCase() === "skills.md") return true;
+  const segments = path.split("/");
+  if (segments[segments.length - 1].toLowerCase() !== "skill.md") return false;
+  return segments.length - 1 <= MAX_MARKETPLACE_DEPTH;
+}
+
+/**
+ * Parse a tar buffer into a map of repo-relative path -> file content,
+ * keeping only skill candidates. The top-level directory GitHub adds
+ * (e.g. "repo-main/") is stripped. Non-candidate files are skipped without
+ * copying their bytes, so a repo with megabytes of assets costs the same
+ * memory as one with just SKILL.md files. Handles ustar prefix fields and
+ * GNU long-name ('L') entries.
+ */
+export function parseTar(tar: Buffer): Map<string, Buffer> {
   const files = new Map<string, Buffer>();
   let offset = 0;
   let pendingLongName: string | null = null;
@@ -68,10 +86,12 @@ function parseTar(tar: Buffer): Map<string, Buffer> {
     pendingLongName = null;
 
     if (typeFlag === 0x30 /* '0' */ || typeFlag === 0x00) {
-      // Regular file: strip the top-level directory ("repo-branch/")
       const slash = entryName.indexOf("/");
       if (slash !== -1) {
-        files.set(entryName.slice(slash + 1), Buffer.from(tar.subarray(dataStart, dataEnd)));
+        const relative = entryName.slice(slash + 1);
+        if (isSkillCandidate(relative)) {
+          files.set(relative, Buffer.from(tar.subarray(dataStart, dataEnd)));
+        }
       }
     } else if (typeFlag === 0x4c /* 'L' */) {
       pendingLongName = readTarField(
@@ -96,73 +116,58 @@ function sha256(buf: Buffer): string {
 /**
  * Discover skills in a parsed tarball, mirroring the API-based discovery:
  * SKILL.md files under skills/ and .agents/ (up to 5 directory levels deep,
- * case-insensitive filename), plus a root-level skills.md.
+ * case-insensitive filename), root-level <dir>/SKILL.md (e.g. garrytan/gstack),
+ * plus a root-level skills.md.
  * If neither candidate dir exists (marketplace layout, e.g. cursor/plugins),
  * falls back to scanning <plugin>/skills/<skill>/SKILL.md at any depth up to
  * MAX_MARKETPLACE_DEPTH from the repo root.
  * Returns content hashes as shas for change detection.
  */
-function discoverInTarball(files: Map<string, Buffer>): DiscoveredSkill[] {
-  const results: DiscoveredSkill[] = [];
+export function discoverInTarball(files: Map<string, Buffer>): DiscoveredSkill[] {
+  const standard: DiscoveredSkill[] = [];
+  const rootLevel: DiscoveredSkill[] = [];
+  const marketplace: DiscoveredSkill[] = [];
+  let rootIndex: DiscoveredSkill | null = null;
 
-  for (const candidate of SKILL_CANDIDATES) {
-    const prefix = `${candidate}/`;
-    for (const [path, data] of files) {
-      if (!path.startsWith(prefix)) continue;
-      const segments = path.slice(prefix.length).split("/");
-      const fileName = segments[segments.length - 1];
-      const depth = segments.length - 1; // directory levels below the candidate dir
-      if (fileName.toLowerCase() !== "skill.md") continue;
-      if (depth > MAX_SKILL_DEPTH) continue;
-      results.push({
-        path,
-        isDirectory: false,
-        sha: sha256(data),
-        content: data.toString("utf-8"),
-      });
-    }
-  }
-
-  // Marketplace fallback: repos like cursor/plugins have no top-level skills/
-  // dir — skills live at <plugin>/skills/<skill>/SKILL.md (or nested deeper).
-  // Only scan when the standard candidates found nothing, so repos that already
-  // work via skills/ are unaffected.
-  if (results.length === 0) {
-    for (const [path, data] of files) {
-      const segments = path.split("/");
-      const fileName = segments[segments.length - 1];
-      if (fileName.toLowerCase() !== "skill.md") continue;
-      const depth = segments.length - 1; // directory levels from repo root
-      if (depth > MAX_MARKETPLACE_DEPTH) continue;
-      // Require a skills/ or .agents/ container segment somewhere in the path
-      const hasContainer = segments
-        .slice(0, -1)
-        .some((s) => s === "skills" || s === ".agents");
-      if (!hasContainer) continue;
-      results.push({
-        path,
-        isDirectory: false,
-        sha: sha256(data),
-        content: data.toString("utf-8"),
-      });
-    }
-  }
-
-  // Root-level skills.md (case-insensitive, like the API path)
+  // Single pass over the (already skill-filtered) map. Marketplace
+  // candidates are collected but only used when the standard layout
+  // found nothing, preserving the previous precedence.
   for (const [path, data] of files) {
     if (path.toLowerCase() === "skills.md") {
-      results.push({
-        path: "skills.md",
-        isDirectory: false,
-        sha: sha256(data),
-        content: data.toString("utf-8"),
-      });
-      break;
+      rootIndex = { path: "skills.md", isDirectory: false, sha: sha256(data), content: data.toString("utf-8") };
+      continue;
+    }
+    const segments = path.split("/");
+    if (segments[segments.length - 1].toLowerCase() !== "skill.md") continue;
+
+    if (SKILL_CANDIDATES.includes(segments[0])) {
+      const depth = segments.length - 2; // directory levels below the candidate dir
+      if (depth <= MAX_SKILL_DEPTH) {
+        standard.push({ path, isDirectory: false, sha: sha256(data), content: data.toString("utf-8") });
+        continue;
+      }
+    }
+    // Root-level layout (e.g. garrytan/gstack): each top-level directory is
+    // itself a skill, <dir>/SKILL.md. Unconditional — not a fallback — so it
+    // coexists with standard skills/ layouts. A bare root SKILL.md and
+    // deeper non-container paths are still ignored.
+    if (segments.length === 2) {
+      rootLevel.push({ path, isDirectory: false, sha: sha256(data), content: data.toString("utf-8") });
+      continue;
+    }
+    // Marketplace layout: <plugin>/skills/<skill>/SKILL.md (container segment anywhere)
+    if (segments.length - 1 <= MAX_MARKETPLACE_DEPTH &&
+        segments.slice(0, -1).some((s) => s === "skills" || s === ".agents")) {
+      marketplace.push({ path, isDirectory: false, sha: sha256(data), content: data.toString("utf-8") });
     }
   }
 
+  const results = [...standard, ...rootLevel];
+  if (standard.length === 0) results.push(...marketplace);
+  if (rootIndex) results.push(rootIndex);
   return results;
 }
+
 
 /**
  * Download a repo snapshot tarball and parse it into repo-relative files.
@@ -191,7 +196,9 @@ export async function fetchRepoTarball(
     const compressed = Buffer.from(await resp.arrayBuffer());
     if (compressed.length > MAX_COMPRESSED_BYTES) return null;
 
-    const tar = gunzipSync(compressed);
+    // Async gunzip runs on the thread pool instead of blocking the event
+    // loop with gunzipSync on large archives.
+    const tar = await gunzipAsync(compressed) as Buffer;
     if (tar.length > MAX_TAR_BYTES) return null;
 
     return parseTar(tar);
