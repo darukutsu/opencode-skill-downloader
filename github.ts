@@ -1,4 +1,4 @@
-import type { GitHubContentItem, GitHubRelease, GitHubRepoInfo, DiscoveredSkill } from "./types";
+import type { GitHubContentItem, GitHubRepoInfo, DiscoveredSkill } from "./types";
 import { MAX_MARKETPLACE_DEPTH } from "./tarball.js";
 import { debugLog } from "./debug.js";
 
@@ -174,47 +174,6 @@ export async function getRateLimit(token?: string): Promise<Record<string, unkno
       return (await resp.json()) as any;
     }
     return null;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
-/**
- * Fetch the latest release for a repo via GitHub API.
- */
-export async function getLatestRelease(
-  owner: string,
-  repo: string,
-  token?: string,
-): Promise<GitHubRelease | null> {
-  const repoSlug = `${owner}/${repo}`;
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 10000);
-
-  try {
-    const result = await withFallbackRetry(
-      async (t) => {
-        const resp = await fetch(
-          `https://api.github.com/repos/${owner}/${repo}/releases/latest`,
-          {
-            headers: buildHeaders(t),
-            signal: controller.signal,
-          },
-        );
-        if (resp.ok) {
-          const data = (await resp.json()) as GitHubRelease;
-          return { ok: true, status: resp.status, data, resp };
-        }
-        return { ok: false, status: resp.status, data: null as unknown as GitHubRelease, resp };
-      },
-      token,
-      repoSlug,
-      "getLatestRelease",
-    );
-
-    return result;
   } catch {
     return null;
   } finally {

@@ -15,7 +15,7 @@ export class SkillStorage {
     const raw = await (this.ctx.storage as any).get(key);
     if (!raw) return null;
 
-    const obj = raw as { repoUrl?: string; lastFetchedAt?: string; lastReleaseTag?: string; skills?: [string, SkillEntry][] };
+    const obj = raw as { repoUrl?: string; lastFetchedAt?: string; skills?: [string, SkillEntry][] };
     // Persisted entries never carry `content` (disk is the source of truth);
     // drop it if an older state still has it, so it isn't re-serialized.
     const skillsMap = new Map<string, SkillEntry>(
@@ -28,7 +28,6 @@ export class SkillStorage {
     return {
       repoUrl: obj.repoUrl ?? "",
       lastFetchedAt: obj.lastFetchedAt,
-      lastReleaseTag: obj.lastReleaseTag,
       skills: skillsMap,
     };
   }
@@ -45,7 +44,6 @@ export class SkillStorage {
     const payload: Record<string, unknown> = {
       repoUrl: state.repoUrl,
       lastFetchedAt: state.lastFetchedAt,
-      lastReleaseTag: state.lastReleaseTag,
       skills: skillsArray,
     };
     await (this.ctx.storage as any).set(key, payload);

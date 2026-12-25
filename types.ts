@@ -23,13 +23,6 @@ export interface DiscoveredSkill {
   content?: string;
 }
 
-export interface GitHubRelease {
-  tag_name: string;
-  html_url: string;
-  created_at: string;
-  sha?: string;
-}
-
 export interface SkillEntry {
   name: string;
   description: string;
@@ -43,7 +36,6 @@ export interface SkillEntry {
 export interface SkillState {
   repoUrl: string;
   lastFetchedAt?: string;
-  lastReleaseTag?: string;
   skills: Map<string, SkillEntry>;
 }
 

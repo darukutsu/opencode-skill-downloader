@@ -206,7 +206,6 @@ export async function syncSkills(
     await storage.setState({
       repoUrl: `https://github.com/${repoSlug}`,
       lastFetchedAt: new Date().toISOString(),
-      lastReleaseTag: undefined,
       skills: allSkills,
     });
 
