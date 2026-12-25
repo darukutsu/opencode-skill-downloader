@@ -9,9 +9,6 @@ import { appendFileSync } from "fs";
 
 // Prevent multiple setup() calls from hot-reload re-triggering sync
 let _synced = false;
-// Command registrations live in the plugin scope and are disposed on unload,
-// so this flag (not _synced) tracks whether registration still applies.
-let _commandRegistered = false;
 
 /**
  * Read skills array from opencode.jsonc config file.
@@ -227,38 +224,39 @@ export default Plugin.define({
     }
 
     // Register /skills-refresh command (forces a sync, bypassing freshness
-    // check). Done before the _synced guard: a plugin reload disposes the
-    // previous registration, so it must be re-applied on every setup() even
-    // when the sync itself is skipped.
-    if (!_commandRegistered) {
-      await ctx.command.transform((editor) => {
-        editor.add({
-          name: "skills-refresh",
-          description: "Refresh and update skills from GitHub repositories",
-          execute: async ({ sessionID, delivery }) => {
-            // Like /unload in model-unloader: report via synthetic messages
-            // only — never prompt the session, so no AI turn is triggered.
-            await ctx.session.synthetic({
-              sessionID,
-              text: `Refreshing skills from ${skillUrls.length} repositories...`,
-              delivery,
-              resume: false,
-            });
-            await performFullSync(ctx, skillUrls, { ...options, githubToken }, true);
-            await ctx.session.synthetic({
-              sessionID,
-              text: "Skills refresh complete.",
-              delivery,
-              resume: false,
-            });
-          },
-        });
+    // check). Done before the _synced guard, and on every setup() call: the
+    // host disposes the previous registration when it reloads/re-scopes the
+    // plugin, but does not necessarily call the cleanup below first — a
+    // module-level "already registered" flag therefore permanently hid the
+    // command after the first reload. Re-registering unconditionally (as
+    // model-unloader's /unload does) is safe: each registration is scoped to
+    // this setup() call and replaced by the next one.
+    await ctx.command.transform((editor) => {
+      editor.add({
+        name: "skills-refresh",
+        description: "Refresh and update skills from GitHub repositories",
+        execute: async ({ sessionID, delivery }) => {
+          // Like /unload in model-unloader: report via synthetic messages
+          // only — never prompt the session, so no AI turn is triggered.
+          await ctx.session.synthetic({
+            sessionID,
+            text: `Refreshing skills from ${skillUrls.length} repositories...`,
+            delivery,
+            resume: false,
+          });
+          await performFullSync(ctx, skillUrls, { ...options, githubToken }, true);
+          await ctx.session.synthetic({
+            sessionID,
+            text: "Skills refresh complete.",
+            delivery,
+            resume: false,
+          });
+        },
       });
-      _commandRegistered = true;
-      // Make the registration visible immediately instead of waiting for the
-      // host's next command rescan.
-      await ctx.command.reload();
-    }
+    });
+    // Make the registration visible immediately instead of waiting for the
+    // host's next command rescan.
+    await ctx.command.reload();
 
     // Skip re-sync on subsequent setup() calls (hot-reload dedup)
     if (_synced) {
@@ -288,8 +286,6 @@ export default Plugin.define({
     // One-shot: no background polling. Plugin stops after sync.
     // User must restart OpenCode to re-download.
     return () => {
-      // Unload disposes the command registration; allow re-registering next setup.
-      _commandRegistered = false;
       // Clear all pending rate limit retry timers
       for (const [repo, t] of _retryTimers) {
         clearTimeout(t);

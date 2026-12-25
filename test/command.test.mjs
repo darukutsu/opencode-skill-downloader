@@ -52,9 +52,13 @@ test("setup registers /skills-refresh and reloads commands", async () => {
   assert.equal(typeof added[0].execute, "function");
   assert.equal(commandReloads, 1, "commands must be reloaded after registration");
 
-  // Second setup (hot-reload dedup): command already registered, no duplicate.
+  // Second setup (host reload/re-scope disposes the previous registration
+  // without necessarily calling cleanup first): the command must be
+  // re-registered, not suppressed by a module-level flag.
   await plugin.setup(ctx);
-  assert.equal(added.length, 1);
+  assert.equal(added.length, 2, "reload must re-register /skills-refresh");
+  assert.equal(added[1].name, "skills-refresh");
+  assert.equal(commandReloads, 2, "commands must be reloaded on each setup");
 
   // Executing the command must report via synthetic messages only —
   // session.prompt would trigger an AI turn.
