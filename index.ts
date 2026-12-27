@@ -1,4 +1,5 @@
 import { Plugin, Skill } from "@opencode/plugin";
+import { SkillDownloaderRpc } from "./rpc.js";
 import { parseGitHubUrl, _retryTimers } from "./github.js";
 import { SkillStorage } from "./storage.js";
 import { syncSkills, type SyncResult } from "./sync.js";
@@ -9,6 +10,11 @@ import { appendFileSync } from "fs";
 
 // Prevent multiple setup() calls from hot-reload re-triggering sync
 let _synced = false;
+
+// Previous RPC registration, disposed before re-registering on the next
+// setup() call (host reload/re-scope disposes it too, but not necessarily
+// via the cleanup below).
+let _rpcRegistration: { dispose: () => Promise<void> } | undefined;
 
 /**
  * Read skills array from opencode.jsonc config file.
@@ -223,40 +229,37 @@ export default Plugin.define({
       return;
     }
 
-    // Register /skills-refresh command (forces a sync, bypassing freshness
-    // check). Done before the _synced guard, and on every setup() call: the
-    // host disposes the previous registration when it reloads/re-scopes the
-    // plugin, but does not necessarily call the cleanup below first — a
-    // module-level "already registered" flag therefore permanently hid the
-    // command after the first reload. Re-registering unconditionally (as
-    // model-unloader's /unload does) is safe: each registration is scoped to
-    // this setup() call and replaced by the next one.
-    await ctx.command.transform((editor) => {
-      editor.add({
-        name: "skills-refresh",
-        description: "Refresh and update skills from GitHub repositories",
-        execute: async ({ sessionID, delivery }) => {
-          // Like /unload in model-unloader: report via synthetic messages
-          // only — never prompt the session, so no AI turn is triggered.
-          await ctx.session.synthetic({
-            sessionID,
-            text: `Refreshing skills from ${skillUrls.length} repositories...`,
-            delivery,
-            resume: false,
-          });
+    // Expose a forced refresh over RPC for the TUI entry (./tui), which
+    // registers /skills-refresh as a keymap slash command and reports via
+    // toast. The sync itself stays here: it needs ctx.skill and plugin
+    // storage, which the TUI context doesn't have. Registered on every
+    // setup() call, before the _synced guard — the host disposes the
+    // previous registration on reload/re-scope without necessarily calling
+    // the cleanup below first, so an "already registered" flag would
+    // permanently hide the refresh after the first reload.
+    if (_rpcRegistration) {
+      await _rpcRegistration.dispose().catch(() => {});
+      _rpcRegistration = undefined;
+    }
+    _rpcRegistration = await ctx.rpc.register(SkillDownloaderRpc, {
+      refresh: async () => {
+        if (skillUrls.length === 0) {
+          return { ok: false, message: "No skill URLs configured." };
+        }
+        try {
           await performFullSync(ctx, skillUrls, { ...options, githubToken }, true);
-          await ctx.session.synthetic({
-            sessionID,
-            text: "Skills refresh complete.",
-            delivery,
-            resume: false,
-          });
-        },
-      });
+          return {
+            ok: true,
+            message: `Skills refresh complete (${skillUrls.length} repositories).`,
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            message: `Skills refresh failed: ${err instanceof Error ? err.message : String(err)}`,
+          };
+        }
+      },
     });
-    // Make the registration visible immediately instead of waiting for the
-    // host's next command rescan.
-    await ctx.command.reload();
 
     // Skip re-sync on subsequent setup() calls (hot-reload dedup)
     if (_synced) {
@@ -286,6 +289,10 @@ export default Plugin.define({
     // One-shot: no background polling. Plugin stops after sync.
     // User must restart OpenCode to re-download.
     return () => {
+      if (_rpcRegistration) {
+        void _rpcRegistration.dispose().catch(() => {});
+        _rpcRegistration = undefined;
+      }
       // Clear all pending rate limit retry timers
       for (const [repo, t] of _retryTimers) {
         clearTimeout(t);

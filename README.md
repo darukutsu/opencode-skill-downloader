@@ -47,6 +47,16 @@ Or declare it in `opencode.jsonc`:
   ],
 ```
 
+## Usage
+
+```text
+/skills-refresh
+```
+
+Forces a full sync of all configured repositories, bypassing the
+freshness check. Works from the home screen or inside a session; the
+result is shown as a toast.
+
 ## How it works
 
 Each configured repo is synced with **one tarball download** from GitHub's archive
